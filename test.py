@@ -112,9 +112,9 @@ def test(config, upl_model, test_loader,exp_name,device, epoch = 0):
         output_result.append(f"sen_valid_cases_WT : {n_sen_wt}")
             
         print(skip_num)
-        results_dir = f"results_comparison/tmi_sensitivity_fixed"
+        results_dir = f"results_comparison/tmi_casewise_fixed"
         os.makedirs(results_dir, exist_ok=True)
-        with open(os.path.join(results_dir, 'new_origin_child_1_sensitivity_fixed.txt'), 'a') as file:
+        with open(os.path.join(results_dir, 'new_origin_child_1_casewise_fixed.txt'), 'a') as file:
                 for line in output_result:
                     file.write(line + "\n")
         return dicemean

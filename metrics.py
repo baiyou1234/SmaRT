@@ -14,56 +14,40 @@ def dice(output, target, eps=1e-5):
     return dice
 
 
+def overlap_per_case(output, target):
+    """Return per-case Dice and IoU (ET, TC, WT), each shaped (B, 3).
+
+    Both masks empty scores 1; exactly one empty scores 0. Scores are
+    calculated for each case before averaging, so batch grouping cannot
+    change a case's weight.
+    """
+    if output.ndim != 5 or target.ndim != 4:
+        raise ValueError("Expected output (B,C,D,H,W) and target (B,D,H,W)")
+    if output.shape[0] == 0 or output.shape[1] < 4 or output.shape[:1] + output.shape[2:] != target.shape:
+        raise ValueError("Empty batch, incompatible classes, or mismatched spatial shape")
+    if output.device != target.device:
+        raise ValueError("Output and target must be on the same device")
+    pred = torch.argmax(output, dim=1)
+    truth = target.long()
+    pairs = (
+        (pred == 3, truth == 3),
+        ((pred == 1) | (pred == 3), (truth == 1) | (truth == 3)),
+        (pred != 0, truth != 0),
+    )
+    dice_values, iou_values = [], []
+    for predicted, reference in pairs:
+        intersection = (predicted & reference).flatten(1).sum(1).to(torch.float64)
+        total = predicted.flatten(1).sum(1).to(torch.float64) + reference.flatten(1).sum(1).to(torch.float64)
+        union = total - intersection
+        dice_values.append(torch.where(total > 0, 2 * intersection / total.clamp_min(1), torch.ones_like(total)))
+        iou_values.append(torch.where(union > 0, intersection / union.clamp_min(1), torch.ones_like(union)))
+    return torch.stack(dice_values, dim=1), torch.stack(iou_values, dim=1)
+
+
 def cal_dice(output, target):
-    '''
-    Calculate three Dice coefficients for different classes:
-    - Dice1 (ET): label4 (replaced with 3)
-    - Dice2 (TC): labels 1 and 3
-    - Dice3 (WT): labels 1, 2, and 3
-
-    Parameters:
-    - output: (b, num_class, d, h, w)aa
-    - target: (b, d, h, w)
-    '''
-    output = torch.argmax(output, dim=1)
-    #print('argout',output)
-    target = target.long()
-    et_out = torch.any((output == 3).long())
-    et_tar = torch.any((target == 3).long())
-    tc_out = torch.any(((output == 1) | (output == 3)).long())
-    tc_tar = torch.any(((target == 1) | (target == 3)).long())
-    wt_out = torch.any((output != 0).long())
-    wt_tar = torch.any((target != 0).long())
-    if et_out and et_tar:
-        dice1 = dice((output == 3).long(), (target == 3).long())
-    elif et_tar:
-        dice1 = 0.
-    elif et_out:
-        dice1 = 0.
-    else:
-        dice1 = 1.
-        
-    if tc_out and tc_tar:
-        dice2 = dice(((output == 1) | (output == 3)).long(), ((target == 1) | (target == 3)).long())
-    elif tc_tar:
-        dice2 = 0.
-    elif tc_out:
-        dice2 = 0.
-    else:
-        dice2 = 1.
-
-    if wt_out and wt_tar:
-        dice3 = dice((output != 0).long(), (target != 0).long())
-    elif wt_tar:
-        dice3 = 0.
-    elif wt_out:
-        dice3 = 0.
-    else:
-        dice3 = 1.
-
-
-    return dice1, dice2, dice3
-
+    """Mean per-case Dice for ET, TC, WT within this batch."""
+    values, _ = overlap_per_case(output, target)
+    return tuple(values.mean(dim=0).unbind())
 def Dice(pred, gt, smooth=1e-5, activation='sigmoid'):
     r""" computational formula：
         dice = (2 * (pred ∩ gt)) / (pred ∪ gt)
@@ -142,16 +126,9 @@ def compute_hd95(pred, gt, spacing=None):
 
 from medpy.metric.binary import jc
 def IoU(output, target):
-    output = torch.argmax(output, dim=1)
-    # 将PyTorch张量转换为NumPy数组
-    output_np = output.cpu().numpy()
-    target_np = target.cpu().numpy()
-    
-    jc_ec = jc((output_np == 3), (target_np == 3))
-    jc_co = jc(((output_np == 1) | (output_np == 3)), ((target_np == 1) | (target_np == 3)))
-    jc_wt = jc((output_np != 0), (target_np != 0))
-    return jc_ec, jc_co, jc_wt
-
+    """Mean per-case IoU for ET, TC, WT within this batch."""
+    _, values = overlap_per_case(output, target)
+    return tuple(float(x) for x in values.mean(dim=0))
 def genConfusionMatrix(imgPredict, imgLabel, numClass):
     # 将PyTorch张量转换为NumPy数组，并确保是整数类型
     imgPredict = imgPredict.long().cpu().numpy()
