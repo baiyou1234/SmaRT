@@ -202,18 +202,43 @@ def cal_RVE(output, target):
     return cf_ec, cf_co, cf_wt
 
 def sensitivity(output, target):
-    smooth = 1e-5
- 
+    """Sensitivity for one binary-mask pair; an empty reference is undefined.
+
+    Inputs must contain only 0/1 values and have identical shapes. For an
+    empty target, return NaN so the caller can report the valid case count.
+    """
     if torch.is_tensor(output):
-        output = torch.sigmoid(output).data.cpu().numpy()
+        output = output.detach().cpu().numpy()
     if torch.is_tensor(target):
-        target = target.data.cpu().numpy()
- 
-    intersection = (output * target).sum()
- 
-    return (intersection + smooth) / \
-        (target.sum() + smooth)
+        target = target.detach().cpu().numpy()
+
+    output = np.asarray(output)
+    target = np.asarray(target)
+    if output.shape != target.shape:
+        raise ValueError("Prediction and target must have the same shape")
+    if not np.all((output == 0) | (output == 1)):
+        raise ValueError("Prediction must be a binary 0/1 mask")
+    if not np.all((target == 0) | (target == 1)):
+        raise ValueError("Target must be a binary 0/1 mask")
+
+    pred = output.astype(bool)
+    truth = target.astype(bool)
+    positive_count = int(np.count_nonzero(truth))
+    if positive_count == 0:
+        return float("nan")
+    true_positives = int(np.count_nonzero(pred & truth))
+    return true_positives / positive_count
+
+
 def cal_sensitivity(output, target):
+    """Return ET, TC, WT sensitivities for one 3D case (batch size 1)."""
+    if output.ndim != 5 or target.ndim != 4:
+        raise ValueError("Expected output (B,C,D,H,W) and target (B,D,H,W)")
+    if output.shape[0] != 1 or target.shape[0] != 1:
+        raise ValueError("Sensitivity requires batch size 1; aggregate cases separately")
+    if output.shape[1] < 4 or output.shape[:1] + output.shape[2:] != target.shape:
+        raise ValueError("Output classes or output/target shape are incompatible")
+
     output = torch.argmax(output, dim=1)
     se_ec = sensitivity((output == 3).float(), (target == 3).float())
     se_co = sensitivity(((output == 1) | (output == 3)).float(), ((target == 1) | (target == 3)).float())

@@ -85,9 +85,15 @@ def test(config, upl_model, test_loader,exp_name,device, epoch = 0):
         avg_IoU_wt = np.nanmean(IoU_list_wt)
         avg_IoU_co = np.nanmean(IoU_list_co)
         avg_IoU_ec = np.nanmean(IoU_list_ec)
-        avg_sen_wt = np.nanmean(sen_list_wt)
-        avg_sen_co = np.nanmean(sen_list_co)
-        avg_sen_ec = np.nanmean(sen_list_ec)
+        # Empty ground-truth regions produce NaN; report the valid case counts.
+        def summarize_sensitivity(values):
+            values = np.asarray(values, dtype=float)
+            valid = values[np.isfinite(values)]
+            return (float(valid.mean()) if valid.size else float("nan"), int(valid.size))
+
+        avg_sen_wt, n_sen_wt = summarize_sensitivity(sen_list_wt)
+        avg_sen_co, n_sen_co = summarize_sensitivity(sen_list_co)
+        avg_sen_ec, n_sen_ec = summarize_sensitivity(sen_list_ec)
         dicemean = (avg_dice1_val + avg_dice2_val + avg_dice3_val) / 3
         output_result.append(f"ET : {avg_dice1_val}")
         output_result.append(f"TC : {avg_dice2_val}")
@@ -101,11 +107,14 @@ def test(config, upl_model, test_loader,exp_name,device, epoch = 0):
         output_result.append(f"sen_ET : {avg_sen_ec}")
         output_result.append(f"sen_TC : {avg_sen_co}")
         output_result.append(f"sen_WT : {avg_sen_wt}")
+        output_result.append(f"sen_valid_cases_ET : {n_sen_ec}")
+        output_result.append(f"sen_valid_cases_TC : {n_sen_co}")
+        output_result.append(f"sen_valid_cases_WT : {n_sen_wt}")
             
         print(skip_num)
-        results_dir = f"results_comparison/tmi"
+        results_dir = f"results_comparison/tmi_sensitivity_fixed"
         os.makedirs(results_dir, exist_ok=True)
-        with open(os.path.join(results_dir, 'new_origin_child_1.txt'), 'a') as file:
+        with open(os.path.join(results_dir, 'new_origin_child_1_sensitivity_fixed.txt'), 'a') as file:
                 for line in output_result:
                     file.write(line + "\n")
         return dicemean
