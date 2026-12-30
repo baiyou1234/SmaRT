@@ -68,7 +68,7 @@ def integrity_vote(base, c, h):
     return (deficit + 4.0) * trust * torch.sigmoid(2.5 * score) * (0.35 + 0.95 * reserve)
 
 
-def _odds(x):
+def core_log_odds(x):
     return torch.logaddexp(x[:, 1].float(), x[:, 3].float()) - x[:, 2].float()
 
 
@@ -106,7 +106,7 @@ def training_targets(base, c, h, n, teacher):
     support = _near(core)
     edema = (y == 2).float()
     # Compare to nearby edema, avoiding contamination by established core.
-    odds = 0.5 * _odds(h) + 0.25 * (_odds(c) + _odds(n))
+    odds = 0.5 * core_log_odds(h) + 0.25 * (core_log_odds(c) + core_log_odds(n))
     local = _near(edema * odds) / _near(edema).clamp_min(1e-6)
     evidence = _relative(0.5 * (local + odds), edema * (1.25 - interior), 0.5)
     confidence = torch.sigmoid(2.0 * (evidence - 0.5))

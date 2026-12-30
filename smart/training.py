@@ -45,19 +45,47 @@ def source_loss(logits, y):
     return 2 * ce + 3 * dice
 
 
-def pretrain(images, labels, ids, device, epochs, batch_size, lr, seed):
+def source_transform(seed):
+    """Intensity transforms on one normalized four-channel source image."""
+    from monai import transforms as T
+
+    return T.Compose(
+        [
+            T.RandGaussianSmoothd(
+                keys="image",
+                prob=0.15,
+                sigma_x=(0.5, 1.5),
+                sigma_y=(0.5, 1.5),
+                sigma_z=(0.5, 1.5),
+            ),
+            T.RandAdjustContrastd(keys="image", prob=0.15, gamma=(0.7, 1.3)),
+        ]
+    ).set_random_state(seed=seed)
+
+
+def pretrain(images, labels, ids, device, epochs, batch_size, lr, seed, source_augment=True):
     """Train the source encoder and the primary decoder on labeled volumes."""
     seed_all(seed)
     net = UNet3d(4, 4).to(device)
     optim = torch.optim.AdamW(net.parameters(), lr=lr)
+    transform = source_transform(seed) if source_augment else None
+
+    def source_image(key):
+        x = image(images, key, "cpu")
+        if transform is not None:
+            x = transform({"image": x[0]})["image"].as_tensor()[None]
+        return x
+
     for epoch in range(epochs):
         order = np.random.default_rng(seed + epoch).permutation(ids)
         total = 0.0
         for i in range(0, len(order), batch_size):
             batch = order[i : i + batch_size]
-            x = torch.cat([image(images, key, device) for key in batch])
+            x = torch.cat([source_image(key) for key in batch]).to(device)
             y = torch.as_tensor(
-                np.stack([mask(labels, k) for k in batch]), device=device, dtype=torch.long
+                np.stack([mask(labels, k) for k in batch]),
+                device=device,
+                dtype=torch.long,
             )
             optim.zero_grad(set_to_none=True)
             skips, latent = net.enc(x)
@@ -67,7 +95,10 @@ def pretrain(images, labels, ids, device, epochs, batch_size, lr, seed):
             loss.backward()
             optim.step()
             total += loss.item() * len(batch)
-        print(f"Source epoch {epoch + 1}/{epochs}, loss {total / len(ids):.6f}", flush=True)
+        print(
+            f"Source epoch {epoch + 1}/{epochs}, loss {total / len(ids):.6f}",
+            flush=True,
+        )
     return net.cpu().state_dict()
 
 
@@ -92,7 +123,12 @@ def configure(net, arm, device):
     if arm not in ARMS:
         raise ValueError(arm)
     aug = Augment().to(device)
-    components = {"noCsH": net.aux_dec1.last, "noIH": net.ih, "noCnH": net.cn, "noAug": aug}
+    components = {
+        "noCsH": net.aux_dec1.last,
+        "noIH": net.ih,
+        "noCnH": net.cn,
+        "noAug": aug,
+    }
     coeff = torch.tensor(LOSS_WEIGHTS, device=device)
     if arm in components:
         components[arm].requires_grad_(False)
@@ -163,6 +199,7 @@ def adapt(source, images, ids, device, arm, epochs, seed):
                 x = image(images, ids[index], device)
                 total += step(student, teacher, aug, coeff, optim, head, x)
             print(
-                f"Adaptation pass {epoch + 1}/{epochs}, loss {total / len(ids):.6f}", flush=True
+                f"Adaptation pass {epoch + 1}/{epochs}, loss {total / len(ids):.6f}",
+                flush=True,
             )
     return student.cpu().state_dict()

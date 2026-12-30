@@ -10,7 +10,7 @@ import torch
 
 from . import calibration, integrity, normalization, style
 from .connectivity import connectivity_vote
-from .fusion import prediction, refine
+from .fusion import logits, refine
 from .model import Network
 from .teacher import pseudo_mask
 
@@ -150,26 +150,74 @@ def load_calibration(path, student, arm):
     return meta
 
 
+# Each supplementary readout uses the student trained for that specific arm.
+READOUTS = {
+    "retain-fusion": "noStyle",
+    "replace-ih": "noIH",
+    "replace-cnh": "noCnH",
+    "mean-style": "full",
+}
+
+
+def validate_readout(arm, readout):
+    if arm not in ARMS or (readout != "default" and READOUTS.get(readout) != arm):
+        raise ValueError(f"Invalid combination of arm {arm!r} and readout {readout!r}")
+
+
+def mean_style(reference):
+    """Average the per-scan scores against the same fixed calibration bank."""
+    return sum(float(style.style_score(v, reference)) for v in reference) / len(reference)
+
+
 @torch.inference_mode()
-def predict(net, x, meta):
-    v = aligned_views(net, x)
+def readout_logits(v, meta, readout="default"):
+    """Apply the paper's main or supplementary decision rule to aligned views."""
     arm = meta["arm"]
-    if arm not in ARMS:
-        raise ValueError(arm)
+    validate_readout(arm, readout)
     with precision(False):
-        z = (
-            v.base
-            if arm == "noStyle"
-            else style.adjust(
-                v.base, v.alt, v.a, v.b, style.style_score(v.vector, meta["reference"]), 1.0
+        if arm == "noStyle" and readout == "default":
+            z = v.base
+        else:
+            ref = meta["reference"]
+            strength = (
+                mean_style(ref) if readout == "mean-style" else style.style_score(v.vector, ref)
             )
-        )
+            z = style.adjust(v.base, v.alt, v.a, v.b, strength, 1.0)
+
         i = torch.zeros_like(z[:, 0])
-        if arm != "noIH":
-            _, X = v.descriptors()
-            logit = calibration.score(X, meta["heads"]["ih"])
-            plain = integrity.integrity_vote(z, v.c, v.h)
+        if arm != "noIH" or readout == "replace-ih":
+            if readout == "replace-ih":
+                # No fitted IH in this arm. Use the main head for both inputs.
+                h = v.c
+                logit = integrity.core_log_odds(h)
+            else:
+                # The regional descriptors always use the preliminary fusion,
+                # including when only H1 is used for the main prediction.
+                _, X = v.descriptors()
+                logit = calibration.score(X, meta["heads"]["ih"])
+                h = v.h
+            plain = integrity.integrity_vote(z, v.c, h)
             mod = integrity.modulate(z, plain, logit, 1.0) - plain
             i = 2.0 * (plain + 0.8 * mod)
-        j = torch.zeros_like(i) if arm == "noCnH" else connectivity_vote(z, v.c, v.n)
-        return prediction(z, i, j, (1.0, 1.0)).cpu().numpy()
+        j = torch.zeros_like(i)
+        if arm != "noCnH" or readout == "replace-cnh":
+            n = v.c if readout == "replace-cnh" else v.n
+            j = connectivity_vote(z, v.c, n)
+        return logits(z, i, j, (1.0, 1.0))
+
+
+def outputs(y, wt_probs=False):
+    """Use final logits for both the hard labels and optional WT probabilities."""
+    if not torch.isfinite(y).all():
+        raise FloatingPointError("Non-finite segmentation logits")
+    mask = y.argmax(1)[0].byte().cpu().numpy()
+    prob = None
+    if wt_probs:
+        prob = y.float().softmax(1)[0, 1:].sum(0).clamp(0, 1).cpu().numpy()
+    return mask, prob
+
+
+@torch.inference_mode()
+def predict(net, x, meta, readout="default"):
+    y = readout_logits(aligned_views(net, x), meta, readout)
+    return outputs(y)[0]

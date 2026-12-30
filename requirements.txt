@@ -3,3 +3,5 @@ numpy>=1.22.3
 scipy>=1.10
 nibabel>=5.0
 monai>=1.2
+pillow>=9.2
+reportlab>=4.0

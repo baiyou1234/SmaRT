@@ -38,7 +38,9 @@ def parser():
         if command == "prepare":
             s.add_argument("--root", type=Path, required=True)
             s.add_argument(
-                "--labels", action="store_true", help="Prepare annotations instead of MRI"
+                "--labels",
+                action="store_true",
+                help="Prepare annotations instead of MRI",
             )
             s.add_argument(
                 "--label-map",
@@ -59,6 +61,12 @@ def parser():
             s.add_argument("--epochs", type=positive, default=5 if command == "adapt" else 120)
             s.add_argument("--seed", type=int, default=42)
         if command == "pretrain":
+            s.add_argument(
+                "--no-source-augmentation",
+                dest="source_augment",
+                action="store_false",
+                help="Disable the source training intensity transforms",
+            )
             s.add_argument("--batch-size", type=positive, default=4)
             s.add_argument("--lr", type=float, default=0.001)
         else:
@@ -68,13 +76,17 @@ def parser():
         if command == "calibrate":
             s.add_argument("--student", type=Path, required=True)
             s.add_argument(
-                "--teacher", type=Path, help="Full adapted student for generating pseudo-labels"
+                "--teacher",
+                type=Path,
+                help="Full adapted student for generating pseudo-labels",
             )
         if command == "predict":
             model = s.add_mutually_exclusive_group(required=True)
             model.add_argument("--student", type=Path)
             model.add_argument("--source", type=Path, help="Run the NoTTA baseline")
             s.add_argument("--calibration", type=Path)
+            s.add_argument("--readout", choices=["default", *pipeline.READOUTS], default="default")
+            s.add_argument("--wt-probs", type=Path, help="New folder for WT probability volumes")
     return p
 
 
@@ -85,8 +97,14 @@ def run(args=None):
     if a.out.exists():
         p.error(f"Output already exists: {a.out}")
     if cmd == "predict":
-        if a.source and (a.calibration or a.arm != "full"):
+        if a.wt_probs and (a.wt_probs.exists() or a.wt_probs.resolve() == a.out.resolve()):
+            p.error("Use a separate new directory for --wt-probs")
+        if a.source and (a.calibration or a.arm != "full" or a.readout != "default"):
             p.error("Use --source alone for the NoTTA baseline")
+        try:
+            pipeline.validate_readout(a.arm, a.readout)
+        except ValueError as error:
+            p.error(str(error))
         if a.student and not a.calibration:
             p.error("--student requires --calibration")
     if cmd == "calibrate" and a.arm != "full" and not a.teacher:
@@ -110,7 +128,15 @@ def run(args=None):
     if cmd in ("pretrain", "adapt"):
         if cmd == "pretrain":
             state = training.pretrain(
-                a.images, a.labels, ids, device, a.epochs, a.batch_size, a.lr, a.seed
+                a.images,
+                a.labels,
+                ids,
+                device,
+                a.epochs,
+                a.batch_size,
+                a.lr,
+                a.seed,
+                a.source_augment,
             )
         else:
             state = training.adapt(a.source, a.images, ids, device, a.arm, a.epochs, a.seed)
@@ -134,15 +160,20 @@ def run(args=None):
             meta = pipeline.load_calibration(a.calibration, a.student, a.arm)
             net = pipeline.load_student(a.student, device)
         a.out.mkdir()
+        if a.wt_probs:
+            a.wt_probs.mkdir(parents=True)
         with torch.inference_mode(), pipeline.precision(True):
             for k in ids:
                 x = data.image(a.images, k, device)
                 if a.source:
                     blocks, latent = net.enc(x)
-                    pred = net.aux_dec1(latent, blocks).argmax(1)[0].byte().cpu().numpy()
+                    y = net.aux_dec1(latent, blocks)
                 else:
-                    pred = pipeline.predict(net, x, meta)
+                    y = pipeline.readout_logits(pipeline.aligned_views(net, x), meta, a.readout)
+                pred, prob = pipeline.outputs(y, a.wt_probs is not None)
                 data.save_array(a.out, k, pred)
+                if a.wt_probs:
+                    data.save_array(a.wt_probs, k, prob)
     print(f"{cmd}: {len(ids)} volumes, output {a.out}")
 
 
