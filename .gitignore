@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+.pytest_cache/
+*.egg-info/
+
+# Local experiments
+data/
+inputs/
+results/
+runs/
+weights/
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.bin
+*.np[yz]
+*.nii
+*.nii.gz
+*.mha
+*.mhd
+*.dcm
+*.h5
+*.csv
+*.json
+*.log
+*.pkl
+*.zip
+*.tar*
+.env
+.DS_Store
