@@ -6,7 +6,7 @@ SmaRT adapts a 3D U-Net to a cohort of four-channel brain MRI volumes. A momentu
 
 ## Setup
 
-Use the `m36` branch and run the commands from the repository root. Install PyTorch for your CUDA environment, then install the remaining dependencies.
+Run the commands from the repository root. Install PyTorch for your CUDA environment, then install the remaining dependencies.
 
 ```bash
 python -m pip install -r requirements.txt
